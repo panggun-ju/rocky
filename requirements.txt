@@ -1,0 +1,5 @@
+Pillow>=9.0
+pystray>=0.19
+pywin32>=305; sys_platform == 'win32'
+google-genai>=1.0.0
+python-dotenv>=1.0.0
