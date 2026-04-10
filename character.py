@@ -15,6 +15,9 @@ log = logging.getLogger(__name__)
 from config import (
     CHAR_BASE_W, CHAR_BASE_H, SPRITE_SCALE, UPDATE_MS,
     WANDER_SPEED_FRACTION,
+    WANDER_IDLE_MIN_S, WANDER_IDLE_MAX_S,
+    WANDER_WALK_MIN_S, WANDER_WALK_MAX_S,
+    LOOK_AROUND_MIN_S, LOOK_AROUND_MAX_S,
     PARTICLE_SPAWN_INTERVAL_S, PARTICLE_LIFETIME_S,
     PARTICLE_COUNT_PER_SPAWN, PARTICLE_COLORS,
     BUBBLE_FONT_SIZE, BUBBLE_PADDING,
@@ -48,20 +51,29 @@ class Character:
     """Rocky character with state machine, animation, and movement."""
 
     def __init__(self, canvas: tk.Canvas, screen_w: int, screen_h: int,
-                 floating: bool = False):
+                 floating: bool = False,
+                 playfield_w: int | None = None,
+                 playfield_h: int | None = None):
         self.canvas = canvas
         self.screen_w = screen_w
         self.screen_h = screen_h
         self.floating = floating
 
+        # Horizontal/vertical bounds for physics & walking (full screen in overlay mode)
+        if not floating and playfield_w is not None and playfield_h is not None:
+            self._bounds_w = playfield_w
+            self._bounds_h = playfield_h
+            bottom_margin = 24
+            self.ground_y = float(playfield_h - bottom_margin - (CHAR_BASE_H * SPRITE_SCALE + 5) // 2)
+        else:
+            self._bounds_w = screen_w
+            self._bounds_h = screen_h
+            self.taskbar_height = 50
+            self.ground_y = float(screen_h - self.taskbar_height - (CHAR_BASE_H * SPRITE_SCALE + 5) // 2)
+
         # Display dimensions
         self.display_w = CHAR_BASE_W * SPRITE_SCALE
         self.display_h = CHAR_BASE_H * SPRITE_SCALE + 5
-
-        # Taskbar height (Windows taskbar is typically 40px)
-        self.taskbar_height = 50
-        # Ground Y position (just above taskbar)
-        self.ground_y = screen_h - self.taskbar_height - self.display_h // 2
 
         # Position - start OFF SCREEN for intro (left side)
         self.x = -200  # Start off screen left
@@ -77,7 +89,7 @@ class Character:
         self.facing_right = True
 
         # Physics for bouncing
-        self.gravity = 0.8
+        self.gravity = 1.35
         self.bounce_damping = 0.4
         self.friction = 0.98
         self.is_grounded = True
@@ -112,17 +124,19 @@ class Character:
         self._sprite_frame_delay: int = 200  # 200ms per frame
 
         # Animation timing
-        self._idle_duration: float = random.uniform(5.0, 8.0)
-        self._walk_duration: float = random.uniform(2.0, 3.0)
+        self._idle_duration: float = random.uniform(WANDER_IDLE_MIN_S, WANDER_IDLE_MAX_S)
+        self._walk_duration: float = random.uniform(WANDER_WALK_MIN_S, WANDER_WALK_MAX_S)
         self._anim_start_time: float = time.time()
         
         # Look around timing (occasional look around during idle)
-        self._next_look_around_time: float = time.time() + random.uniform(3.0, 6.0)
+        self._next_look_around_time: float = time.time() + random.uniform(
+            LOOK_AROUND_MIN_S, LOOK_AROUND_MAX_S
+        )
         self._is_looking_around: bool = False
         self._look_around_count: int = 0  # Count for thumbs up probability
 
         # Intro state
-        self._intro_target_x: float = screen_w / 2
+        self._intro_target_x: float = self._bounds_w / 2
         self._intro_speed: float = 15.0
         self._intro_message_shown: bool = False
 
@@ -191,10 +205,14 @@ class Character:
         """End dragging - character falls with physics and throw momentum."""
         if self.is_dragged:
             self.is_dragged = False
-            # Apply throw velocity
+            self.is_grounded = False
             self.vx = throw_velocity_x
             self.vy = throw_velocity_y
-            log.info(f"Rocky thrown! vx={throw_velocity_x:.1f}, vy={throw_velocity_y:.1f}")
+            if self.state not in (State.INTRO, State.THUMBS_UP):
+                self.state = State.WALKING
+                self._anim_start_time = time.time()
+                self._walk_duration = random.uniform(WANDER_WALK_MIN_S, WANDER_WALK_MAX_S)
+            log.info("Rocky thrown! vx=%.1f, vy=%.1f", throw_velocity_x, throw_velocity_y)
 
     def _update_physics(self):
         """Apply physics (gravity and bouncing)."""
@@ -208,37 +226,33 @@ class Character:
             self.y += self.vy
 
             # Screen edge collision (left/right walls)
-            mx = max(self.display_w // 2, self.sprites.sprite_size // 2) + 10
+            mx = self._halfwidth_margin()
             if self.x < mx:
                 self.x = mx
                 self.vx = -self.vx * self.wall_bounce_damping  # Bounce off left wall
                 log.info("Bounce left wall! vx=%.1f", self.vx)
-            elif self.x > self.screen_w - mx:
-                self.x = self.screen_w - mx
+            elif self.x > self._bounds_w - mx:
+                self.x = self._bounds_w - mx
                 self.vx = -self.vx * self.wall_bounce_damping  # Bounce off right wall
                 log.info("Bounce right wall! vx=%.1f", self.vx)
 
             # Check ground collision
             if self.y >= self.ground_y:
                 self.y = self.ground_y
-                
-                # Bounce if falling fast enough
+
                 if abs(self.vy) > 2:
                     self.vy = -self.vy * self.bounce_damping
-                    # Apply horizontal friction during bounce
                     self.vx *= self.friction
+                    self.is_grounded = False
                     log.info("Bounce ground! vy=%.1f, vx=%.1f", self.vy, self.vx)
                 else:
-                    # Stop bouncing
                     self.vy = 0
-                    # Apply more friction when on ground
+                    self.is_grounded = True
+                    if self.state not in (State.INTRO, State.THUMBS_UP):
+                        self.state = State.WALKING
                     self.vx *= self.friction
-                    
-                    # Stop completely if moving very slowly
                     if abs(self.vx) < 0.5:
                         self.vx = 0
-                        self.is_grounded = True
-                        self.state = State.WALKING
                         self._anim_start_time = time.time()
                         self._pick_roll_direction()
 
@@ -249,15 +263,25 @@ class Character:
 
         # Handle drag state
         if self.is_dragged:
-            # Show idle first frame (static pose) when dragged
             if self.sprites.look_around and self.sprites.look_around.frames:
                 self._render_sprite_frame(0)
             self._update_sphere_rotation()
+            self._update_bubble(now)
             self._render()
             return
 
-        # Update physics (gravity/bouncing)
+        # Update physics (gravity / bounce while airborne)
         self._update_physics()
+
+        # In the air: do not run walk/idle (they snap y to ground or clear vx)
+        if not self.is_grounded:
+            self._clamp_position()
+            self._update_bubble(now)
+            if self.state != State.INTRO:
+                self._update_sprite_animation(current_time_ms)
+            self._update_sphere_rotation()
+            self._render()
+            return
 
         if self.state == State.INTRO:
             self._update_intro(now)
@@ -269,14 +293,12 @@ class Character:
             self._update_thumbs_up(now)
 
         self._clamp_position()
-        
-        # Update sprite animation (skip for intro - handled in _update_intro)
+
         if self.state != State.INTRO:
             self._update_sprite_animation(current_time_ms)
-        
-        # Update sphere rotation
+
         self._update_sphere_rotation()
-        
+
         self._update_bubble(now)
         self._render()
 
@@ -325,7 +347,9 @@ class Character:
             # Check if look around finished
             if self._is_looking_around and self.sprites.look_around.is_finished():
                 self._is_looking_around = False
-                self._next_look_around_time = now + random.uniform(3.0, 6.0)
+                self._next_look_around_time = now + random.uniform(
+                    LOOK_AROUND_MIN_S, LOOK_AROUND_MAX_S
+                )
         
         elif self.state == State.WALKING and self.sprites.walk:
             frame = self.sprites.walk.get_current_frame()
@@ -342,7 +366,9 @@ class Character:
                 self.sprites.thumbs_up.reset()
                 self.state = State.IDLE
                 self._anim_start_time = time.time()
-                self._next_look_around_time = time.time() + random.uniform(3.0, 6.0)
+                self._next_look_around_time = time.time() + random.uniform(
+                    LOOK_AROUND_MIN_S, LOOK_AROUND_MAX_S
+                )
         
         else:
             # Default: show first idle frame (static pose)
@@ -355,41 +381,56 @@ class Character:
         self._current_sprite_frame = frame_idx
 
     def _update_walk(self, now: float):
-        """Walk state - roll left and right."""
+        """Walk state - roll left and right (only when grounded)."""
+        if not self.is_grounded:
+            return
         self.x += self.vx
         self.y = self.ground_y
         
         # Bounce off edges
-        mx = 128  # half of 256
+        mx = self._halfwidth_margin()
         if self.x < mx:
             self.x = mx
             self.vx = abs(self.vx)
             self.facing_right = True
-        elif self.x > self.screen_w - mx:
-            self.x = self.screen_w - mx
+        elif self.x > self._bounds_w - mx:
+            self.x = self._bounds_w - mx
             self.vx = -abs(self.vx)
             self.facing_right = False
         
         if self.vx != 0:
             self.facing_right = self.vx > 0
+
+        if abs(self.vx) > self.wander_speed * 1.5:
+            self.vx *= 0.992
         
-        # Check if walk duration is over
+        # Check if walk duration is over (데던지기 슬라이드 중엔 타이머 연장)
         if now - self._anim_start_time >= self._walk_duration:
-            self.state = State.IDLE
-            self._anim_start_time = now
-            self._idle_duration = random.uniform(5.0, 8.0)
-            self.vx = 0
+            if abs(self.vx) > self.wander_speed * 2.0:
+                self._anim_start_time = now
+            else:
+                self.state = State.IDLE
+                self._anim_start_time = now
+                self._idle_duration = random.uniform(WANDER_IDLE_MIN_S, WANDER_IDLE_MAX_S)
+                self.vx = 0
 
     def _update_thumbs_up(self, now: float):
-        """Thumbs up state - handled in sprite animation."""
-        pass  # Animation handles the timing
+        """Thumbs up state - sprite animation handles timing."""
+        if not self.sprites.thumbs_up:
+            self.state = State.IDLE
+            self._anim_start_time = now
+            self._next_look_around_time = now + random.uniform(
+                LOOK_AROUND_MIN_S, LOOK_AROUND_MAX_S
+            )
 
     def _update_idle(self, now: float):
         """Idle state - stand still."""
+        if not self.is_grounded:
+            return
         self.vx = 0
         self.vy = 0
-        
-        # Check if idle duration is over
+        self.y = self.ground_y
+
         if now - self._anim_start_time >= self._idle_duration:
             # Check if we should do thumbs up (1 in 4 chance after look around)
             self._look_around_count += 1
@@ -399,14 +440,16 @@ class Character:
             else:
                 self.state = State.WALKING
                 self._anim_start_time = now
-                self._walk_duration = random.uniform(2.0, 3.0)
+                self._walk_duration = random.uniform(WANDER_WALK_MIN_S, WANDER_WALK_MAX_S)
                 self._pick_roll_direction()
+
+    def _halfwidth_margin(self) -> int:
+        return max(self.display_w // 2, self.sprites.sprite_size // 2) + 10
 
     def _clamp_position(self):
         """Clamp character position to screen bounds."""
-        # Horizontal bounds (sprite half-width + small margin)
-        mx = self.display_w // 2 + 10
-        self.x = max(mx, min(self.screen_w - mx, self.x))
+        mx = self._halfwidth_margin()
+        self.x = max(mx, min(self._bounds_w - mx, self.x))
         
         # Vertical bounds - only clamp when grounded
         if self.is_grounded:

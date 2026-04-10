@@ -1,5 +1,25 @@
 # Implementation Notes
 
+## 스프라이트 로드 / THUMBS_UP 정지 (2026-04-11)
+
+- **`sprite_manager.py`**: `ThumbsUpAnimation(thumbs_frames, hold_duration_ms=…)`는 생성자에 그 인자가 없어 `TypeError` → `_load_sprites`의 `try`가 실패 처리하면서 **`thumbs_up`만 `None`**으로 남는 경우가 있었다. 그 상태에서 `State.THUMBS_UP`에 들어가면 `_update_sprite_animation`이 thumbs 분기를 타지 않아 **상태가 영구 고정**되고 수평 이동이 멈춘 것처럼 보였다. 수정: `ThumbsUpAnimation(thumbs_frames)`만 호출.
+- **`character.py` `_update_thumbs_up`**: `thumbs_up` 스프라이트가 없으면 즉시 `IDLE`로 복귀 (로드 실패·에셋 누락 시 안전망).
+
+## 배회 / 말풍선 / 말 스케줄 (2026-04-11)
+
+- **`config.py`**: `WANDER_*` / `LOOK_AROUND_*`는 이동·애니만; `SCREENSHOT_INTERVAL_*` / `REACTION_DISPLAY_TIME_S`는 캡처·AI·말풍선만 (구역 주석).
+- **`behaviors.py`**: `SpeechReactionScheduler` + `ScreenshotReactionBehavior` = 말하기 타이밍만. `Character` = idle/walk/look-around 타이밍만; `show_bubble`은 `State` 비변경.
+- **`app._update`**: `character.update()`를 먼저, `speech_scheduler.update()`를 그다음 — 배회가 말 스케줄에 뒤지지 않음.
+- **스레드**: AI 워커는 `schedule_on_main`(`root.after(0, …)`)으로 말풍선만 메인 스레드에서 적용 (워커에서 직접 Tk 호출 금지).
+- **`INTRO`**: 시나리오 이동은 위와 별개.
+
+## 화면 녹화 (2026-04-11)
+
+- `compute_square_capture_region()`: Rocky+말풍선 tk 창 AABB + `config` 패딩 → 1:1 near 영역.
+- `PairedScreenRecorder`: 한 스레드에서 매 프레임 **전체 화면** `(0,0,screen_w,screen_h)` + **near 정사각형** 동시 `mss.grab` → 두 개의 `imageio` MP4 (타임라인 동기). 오디오 없음.
+- 수동 **R**·트레이: `rocky_full_*.mp4` + `rocky_near_*.mp4`.
+- 인트로 자동: `PairedScreenRecorder` `_intro_recorder`, `rocky_intro_full_*` + `rocky_intro_near_*`, `State.INTRO` 종료 시 중지.
+
 ## Config / character cleanup (2026-04-11)
 
 - **`config.py`**: `sprite_gen`과 `main.py --sheet`가 기대하던 `SPRITE_SHEET_BG`, `SPRITE_SHEET_COLS`, `SPRITE_SHEET_LAYOUT`를 다시 정의했다. 행 순서·프레임 수는 `sprite_gen._SPRITE_SETS`의 생성 함수(`idle` 2프레임, `walk`~`doodle` 등)와 일치해야 한다.

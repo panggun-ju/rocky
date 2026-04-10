@@ -18,21 +18,41 @@ CHAR_BASE_H = 120
 WINDOW_PADDING_X = 150  # horizontal padding for bubble
 WINDOW_PADDING_Y = 80   # vertical padding for bubble
 
+# ---------------------------------------------------------------------------
+# Locomotion only (Character: idle / walk / look-around / thumbs-up).
+# Timers live inside Character; unrelated to speech / screenshot below.
+# ---------------------------------------------------------------------------
 # Wandering (1.5x speed)
-WANDER_SPEED_FRACTION = 0.105  # 0.07 * 1.5
+WANDER_SPEED_FRACTION = 0.12  # slightly faster roll on the ground
 WANDER_DIR_CHANGE_MIN_S = 2.0
 WANDER_DIR_CHANGE_MAX_S = 5.0
-IDLE_PAUSE_CHANCE = 0.4  # 40% chance to idle
+IDLE_PAUSE_CHANCE = 0.4  # 40% chance to idle (reserved; character uses phase durations below)
 IDLE_PAUSE_MIN_S = 2.0   # idle at least 2 seconds
 IDLE_PAUSE_MAX_S = 5.0   # idle up to 5 seconds
+
+# Ground idle / walk phase lengths (seconds) — shorter idle + longer walk = more roaming
+WANDER_IDLE_MIN_S = 3.0
+WANDER_IDLE_MAX_S = 5.5
+WANDER_WALK_MIN_S = 3.0
+WANDER_WALK_MAX_S = 5.0
+LOOK_AROUND_MIN_S = 2.0
+LOOK_AROUND_MAX_S = 4.5
 
 # Animation timing (frames per second for sprite animation)
 ANIM_FPS = 8
 
-# Screen capture behavior for Rocky reactions
+# ---------------------------------------------------------------------------
+# Speech / screen reaction only (when to capture + call AI + show bubble).
+# Does not control walk/idle; bubble is display-only on the Character.
+# ---------------------------------------------------------------------------
 SCREENSHOT_INTERVAL_MIN_S = 18
 SCREENSHOT_INTERVAL_MAX_S = 30
 REACTION_DISPLAY_TIME_S = 5.0
+
+# 1:1 screen recording (around Rocky window)
+RECORD_SQUARE_PAD_X = 10
+RECORD_SQUARE_PAD_Y = 22
+RECORD_SQUARE_MIN_SIDE = 372
 
 # Speech bubble settings - Project Hail Mary inspired colors
 # Dark space theme with cyan/amber accents

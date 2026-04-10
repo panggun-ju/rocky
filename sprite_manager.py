@@ -244,7 +244,7 @@ class RockySprites:
             
             self.look_around = LookAroundAnimation(look_around_frames)
             self.walk = WalkAnimation(walk_frames)
-            self.thumbs_up = ThumbsUpAnimation(thumbs_frames, hold_duration_ms=2000)
+            self.thumbs_up = ThumbsUpAnimation(thumbs_frames)
             
             log.info(f"Loaded sprites: look_around({len(look_around_frames)}), walk({len(walk_frames)}), thumbs({len(thumbs_frames)})")
             

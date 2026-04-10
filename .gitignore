@@ -40,3 +40,6 @@ yarn-error.log*
 
 # Project-specific
 build.bat
+
+# Local screen recordings
+recordings/*.mp4

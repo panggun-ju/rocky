@@ -10,13 +10,17 @@ Rocky is a Python (tkinter) desktop pet that runs as a transparent always-on-top
 - `python main.py` for full overlay mode (Windows only — transparent click-through overlay)
 
 ### Dependencies
-- `pip install -r requirements.txt` (Pillow, pystray, google-genai; pywin32 auto-included on Windows only)
+- `pip install -r requirements.txt` (Pillow, pystray, google-genai, mss, imageio, imageio-ffmpeg, numpy; pywin32 auto-included on Windows only)
 - `python3-tk` system package is required (not included in some minimal Python installs)
 
 ### Keyboard Controls (in-app)
 - `S` — Force screenshot and AI reaction
+- `R` — Toggle dual recording: full screen + 1:1 Rocky-vicinity square → two MP4s per session (`rocky_full_*` + `rocky_near_*` in `recordings/`). Each launch also auto-records intro the same way (`rocky_intro_full_*` + `rocky_intro_near_*`, separate recorder). No audio.
 - `Space` — Pause / Resume
 - `Escape` or `Q` — Close app (quit)
+
+### Tray
+- Menu includes 「화면 녹화 시작/중지 (R)」 (same toggle as `R`).
 
 ### Mouse Controls
 - Click and drag Rocky to pick him up

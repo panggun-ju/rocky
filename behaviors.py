@@ -1,10 +1,16 @@
-"""Rocky behaviors: screenshot capture and AI reaction generation."""
+"""Rocky behaviors: screenshot capture and AI reaction (speech) timing.
+
+Locomotion (idle / walk / look-around) is entirely in Character; this module
+only decides when to capture the screen and push new bubble text. UI updates
+from the worker thread are marshalled onto the Tk main thread.
+"""
 
 from __future__ import annotations
 
 import logging
 import random
 import time
+from collections.abc import Callable
 from threading import Thread
 
 from PIL import ImageGrab
@@ -23,14 +29,19 @@ log = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 class ScreenshotReactionBehavior:
-    """Captures screenshots periodically and shows Rocky's reactions.
-    
-    Every 18-22 seconds, captures a screenshot and sends it to Gemini API
-    to get Rocky's reaction, then displays it as a speech bubble.
+    """Periodic screen capture + AI line → speech bubble.
+
+    Scheduling uses SCREENSHOT_INTERVAL_* only. Character wander uses WANDER_*
+    in config and internal timers; the two are not coupled.
     """
 
-    def __init__(self, character: Character):
+    def __init__(
+        self,
+        character: Character,
+        schedule_on_main: Callable[[Callable[[], None]], None] | None = None,
+    ):
         self.character = character
+        self._schedule_on_main = schedule_on_main
         self.active = False
         self.available = True
         self._next_screenshot_time = time.time() + random.uniform(
@@ -64,18 +75,19 @@ class ScreenshotReactionBehavior:
         
         def process():
             try:
-                # Capture screenshot
                 log.info("Capturing screenshot for Rocky analysis...")
                 screenshot = ImageGrab.grab()
-                
-                # Get Rocky's reaction
                 reaction = self._rocky_ai.analyze_screenshot(screenshot)
-                
-                # Show reaction on character
                 if reaction:
-                    log.info(f"Rocky says: {reaction}")
-                    self.character.show_bubble(reaction)
-                    
+                    log.info("Rocky says: %s", reaction)
+
+                    def apply_bubble():
+                        self.character.show_bubble(reaction)
+
+                    if self._schedule_on_main:
+                        self._schedule_on_main(apply_bubble)
+                    else:
+                        apply_bubble()
             except Exception as e:
                 log.error(f"Error in screenshot/reaction: {e}")
             finally:
@@ -106,10 +118,10 @@ class ScreenshotReactionBehavior:
 # Action Scheduler — simplified for Rocky
 # ---------------------------------------------------------------------------
 
-class ActionScheduler:
-    """Manages Rocky's screenshot/reaction behavior scheduling.
-    
-    Simplified version that only handles the screenshot behavior.
+class SpeechReactionScheduler:
+    """Ticks speech/reaction behaviors each frame.
+
+    Independent of Character.update(): locomotion is not gated on this.
     """
 
     def __init__(self, character: Character, behaviors: list):
@@ -118,7 +130,6 @@ class ActionScheduler:
         self._current_behavior = None
 
     def update(self):
-        """Called every frame. Updates all behaviors."""
         for b in self.behaviors:
             b.update()
 

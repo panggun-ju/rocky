@@ -13,17 +13,22 @@ from __future__ import annotations
 
 import atexit
 import logging
+import os
 import sys
 import threading
 import time
 import tkinter as tk
+from datetime import datetime
+from tkinter import messagebox
 
-from config import (TRANSPARENT_COLOR, UPDATE_MS, SPRITE_SCALE, CHAR_BASE_W, CHAR_BASE_H,
-    WINDOW_PADDING_X, WINDOW_PADDING_Y)
+from config import (BASE_DIR, TRANSPARENT_COLOR, UPDATE_MS, SPRITE_SCALE, CHAR_BASE_W, CHAR_BASE_H,
+    WINDOW_PADDING_X, WINDOW_PADDING_Y,
+    RECORD_SQUARE_PAD_X, RECORD_SQUARE_PAD_Y, RECORD_SQUARE_MIN_SIDE)
 from sprite_gen import ensure_sprites_exist
-from character import Character
-from behaviors import ScreenshotReactionBehavior, ActionScheduler
+from character import Character, State
+from behaviors import ScreenshotReactionBehavior, SpeechReactionScheduler
 from win_api import enable_dpi_awareness, IS_WINDOWS
+from screen_record import PairedScreenRecorder, compute_square_capture_region
 
 log = logging.getLogger(__name__)
 
@@ -68,11 +73,16 @@ class RockyApp:
             screen_w=self.screen_w,
             screen_h=self.screen_h,
             floating=not windowed,
+            playfield_w=canvas_w if windowed else None,
+            playfield_h=canvas_h if windowed else None,
         )
 
-        # Behaviors: screenshot and reaction
-        self.screenshot_behavior = ScreenshotReactionBehavior(self.character)
-        self.scheduler = ActionScheduler(
+        # Speech / AI reaction timing (SCREENSHOT_INTERVAL_*); wander uses Character + WANDER_* only.
+        self.screenshot_behavior = ScreenshotReactionBehavior(
+            self.character,
+            schedule_on_main=lambda fn: self.root.after(0, fn),
+        )
+        self.speech_scheduler = SpeechReactionScheduler(
             self.character,
             [self.screenshot_behavior],
         )
@@ -82,6 +92,10 @@ class RockyApp:
 
         atexit.register(self._cleanup)
         self._tray_icon = None
+        self._recorder = PairedScreenRecorder()
+        self._intro_recorder = PairedScreenRecorder()
+        self._intro_auto_paths: tuple[str, str] | None = None
+        self._intro_autorecord_scheduled = False
         self._setup_tray()
 
     # ------------------------------------------------------------------
@@ -121,6 +135,8 @@ class RockyApp:
         self.root.bind_all("<space>", self._key_pause)
         self.root.bind_all("<Escape>", self._key_quit)
         self.root.bind_all("<KeyPress-q>", self._key_quit)
+        self.root.bind_all("<KeyPress-r>", self._key_toggle_record)
+        self.root.bind_all("<KeyPress-R>", self._key_toggle_record)
         
         # Mouse bindings for dragging
         self.canvas.bind("<ButtonPress-1>", self._on_mouse_press)
@@ -131,9 +147,18 @@ class RockyApp:
         self._last_mouse_x = 0
         self._last_mouse_y = 0
         self._last_mouse_time = 0
+        self._throw_vx = 0.0
+        self._throw_vy = 0.0
         
-        log.info("Keyboard bindings: S=screenshot, Space=pause, Esc/Q=quit")
+        log.info("Keyboard bindings: S=screenshot, R=record, Space=pause, Esc/Q=quit")
         log.info("Mouse: Click and drag to pick up Rocky!")
+
+    def _screen_xy_from_event(self, event) -> tuple[int, int]:
+        if self.windowed:
+            return int(event.x), int(event.y)
+        wx = self.root.winfo_x()
+        wy = self.root.winfo_y()
+        return int(wx + event.x), int(wy + event.y)
 
     def _on_mouse_press(self, event):
         """Handle mouse press - check if clicking on character."""
@@ -151,46 +176,19 @@ class RockyApp:
         dy = event.y - canvas_cy
         
         if abs(dx) < tolerance and abs(dy) < tolerance:
-            # Convert canvas coordinates to screen coordinates for drag
-            if self.windowed:
-                screen_x = event.x
-                screen_y = event.y
-            else:
-                window_x = self.root.winfo_x()
-                window_y = self.root.winfo_y()
-                screen_x = window_x + event.x
-                screen_y = window_y + event.y
-            
+            screen_x, screen_y = self._screen_xy_from_event(event)
             self.character.start_drag(screen_x, screen_y)
-            # Initialize mouse tracking
             self._last_mouse_x = screen_x
             self._last_mouse_y = screen_y
             self._last_mouse_time = time.time()
-            # Show random drag reaction
-            import random
-            drag_reactions = [
-                "놀랍다, 놀랍다, 놀랍다!",
-                "무슨 일, 질문?",
-                "날 데리고 가나, 질문?",
-                "공중에 뜬다! 신기하다, 신기하다, 신기하다!",
-                "친구, 조심하라! 떨어진다!",
-            ]
-            self.character.show_bubble(random.choice(drag_reactions), duration=3.0)
+            self._throw_vx = 0.0
+            self._throw_vy = 0.0
             log.info("Rocky picked up!")
 
     def _on_mouse_drag(self, event):
         """Handle mouse drag - move character with mouse and track velocity."""
         if self.character.is_dragged:
-            # Convert canvas coordinates to screen coordinates
-            if self.windowed:
-                screen_x = event.x
-                screen_y = event.y
-            else:
-                # In floating mode, add window position to get screen coordinates
-                window_x = self.root.winfo_x()
-                window_y = self.root.winfo_y()
-                screen_x = window_x + event.x
-                screen_y = window_y + event.y
+            screen_x, screen_y = self._screen_xy_from_event(event)
             
             # Calculate mouse velocity for throwing
             # First calculate displacement from last position, then update
@@ -225,23 +223,36 @@ class RockyApp:
 
     def _on_mouse_release(self, event):
         """Handle mouse release - drop character with throw velocity."""
-        if self.character.is_dragged:
-            # Use the last calculated velocity
-            throw_vx = getattr(self, '_throw_vx', 0) * 0.3
-            throw_vy = getattr(self, '_throw_vy', 0) * 0.3
-            
-            # Limit max velocity
-            max_v = 30
-            throw_vx = max(-max_v, min(max_v, throw_vx))
-            throw_vy = max(-max_v, min(max_v, throw_vy))
-            
-            self.character.end_drag(throw_vx, throw_vy)
+        if not self.character.is_dragged:
+            return
+
+        rx, ry = self._screen_xy_from_event(event)
+        t = time.time()
+        dt = t - self._last_mouse_time
+        if dt < 0.008:
+            dt = 0.008
+
+        dx = rx - self._last_mouse_x
+        dy = ry - self._last_mouse_y
+        scale = 0.38
+        throw_vx = (dx / dt) * scale
+        throw_vy = (dy / dt) * scale
+
+        vx_drag = getattr(self, "_throw_vx", 0.0)
+        vy_drag = getattr(self, "_throw_vy", 0.0)
+        throw_vx = 0.55 * throw_vx + 0.45 * vx_drag
+
+        max_v = 38
+        throw_vx = max(-max_v, min(max_v, throw_vx))
+        throw_vy = max(-max_v, min(max_v, throw_vy))
+
+        self.character.end_drag(throw_vx, throw_vy)
 
     def _key_screenshot(self, event=None):
         if self.paused:
             return
         log.info("Key: force screenshot and reaction")
-        self.scheduler.force_trigger(self.screenshot_behavior)
+        self.speech_scheduler.force_trigger(self.screenshot_behavior)
         return "break"
 
     def _key_pause(self, event=None):
@@ -253,6 +264,62 @@ class RockyApp:
         self._cleanup()
         self.root.quit()
         self.root.destroy()
+        return "break"
+
+    def _pet_window_screen_rect(self) -> tuple[int, int, int, int]:
+        """Rocky+말풍선이 그려진 영역의 화면 좌표 (left, top, right, bottom)."""
+        self.root.update_idletasks()
+        if self.windowed:
+            rx = self.root.winfo_rootx()
+            ry = self.root.winfo_rooty()
+            cw = self.canvas.winfo_width()
+            ch = self.canvas.winfo_height()
+            return rx, ry, rx + cw, ry + ch
+        wl = int(self.character.x - self.sprite_w // 2)
+        wt = int(self.character.y - self.sprite_h // 2)
+        return wl, wt, wl + self.sprite_w, wt + self.sprite_h
+
+    def _recording_bbox(self) -> tuple[int, int, int, int]:
+        l, t, r, b = self._pet_window_screen_rect()
+        left, top, side = compute_square_capture_region(
+            self.screen_w, self.screen_h, l, t, r, b,
+            padding_x=RECORD_SQUARE_PAD_X,
+            padding_y=RECORD_SQUARE_PAD_Y,
+            min_side=RECORD_SQUARE_MIN_SIDE,
+        )
+        return left, top, side, side
+
+    def _toggle_recording(self) -> None:
+        if self._recorder.is_recording:
+            self._recorder.stop()
+            log.info("Screen recording stopped")
+            return
+        out_dir = os.path.join(BASE_DIR, "recordings")
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        path_full = os.path.join(out_dir, f"rocky_full_{ts}.mp4")
+        path_near = os.path.join(out_dir, f"rocky_near_{ts}.mp4")
+        if not self._recorder.start(
+            path_full,
+            path_near,
+            self.screen_w,
+            self.screen_h,
+            self._recording_bbox,
+        ):
+            messagebox.showerror(
+                "Rocky",
+                "화면 녹화를 시작할 수 없습니다.\n"
+                "터미널에서 다음을 실행하세요:\n"
+                "pip install mss imageio imageio-ffmpeg numpy",
+            )
+            return
+        log.info(
+            "Screen recording started (full+near) → %s | %s (R 또는 트레이에서 중지)",
+            path_full,
+            path_near,
+        )
+
+    def _key_toggle_record(self, event=None):
+        self._toggle_recording()
         return "break"
 
     # ------------------------------------------------------------------
@@ -277,6 +344,10 @@ class RockyApp:
             menu = pystray.Menu(
                 pystray.MenuItem("Pause / Resume", self._toggle_pause),
                 pystray.MenuItem("Screenshot & React", self._force_screenshot),
+                pystray.MenuItem(
+                    "화면 녹화 시작/중지 (R)",
+                    self._toggle_record_from_tray,
+                ),
                 pystray.MenuItem("Quit", self._quit_from_tray),
             )
             self._tray_icon = pystray.Icon("Rocky", icon_img,
@@ -296,23 +367,62 @@ class RockyApp:
 
     def _force_screenshot(self, icon=None, item=None):
         """Force a screenshot from the tray menu."""
-        self.scheduler.force_trigger(self.screenshot_behavior)
+        self.speech_scheduler.force_trigger(self.screenshot_behavior)
+
+    def _toggle_record_from_tray(self, icon=None, item=None):
+        self.root.after(0, self._toggle_recording)
 
     def _quit_from_tray(self, icon=None, item=None):
         self._cleanup()
         self.root.after(0, self.root.destroy)
 
     def _cleanup(self):
-        pass
+        self._recorder.stop()
+        self._intro_recorder.stop()
+
+    def _try_start_intro_autorecord(self) -> None:
+        if self.character.state != State.INTRO:
+            return
+        if self._intro_recorder.is_recording:
+            return
+        out_dir = os.path.join(BASE_DIR, "recordings")
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        path_full = os.path.join(out_dir, f"rocky_intro_full_{ts}.mp4")
+        path_near = os.path.join(out_dir, f"rocky_intro_near_{ts}.mp4")
+        if not self._intro_recorder.start(
+            path_full,
+            path_near,
+            self.screen_w,
+            self.screen_h,
+            self._recording_bbox,
+        ):
+            log.warning("Intro auto-record skipped (install mss, imageio, imageio-ffmpeg)")
+            return
+        self._intro_auto_paths = (path_full, path_near)
+        log.info("Intro auto-record started → %s | %s", path_full, path_near)
 
     # ------------------------------------------------------------------
     # Main loop
     # ------------------------------------------------------------------
 
     def _update(self):
+        if not self._intro_autorecord_scheduled:
+            self._intro_autorecord_scheduled = True
+            self._try_start_intro_autorecord()
+
         if not self.paused:
-            self.scheduler.update()
             self.character.update()
+            self.speech_scheduler.update()
+
+        if (
+            self._intro_auto_paths
+            and self._intro_recorder.is_recording
+            and self.character.state != State.INTRO
+        ):
+            self._intro_recorder.stop()
+            pf, pn = self._intro_auto_paths
+            log.info("Intro auto-record finished → %s | %s", pf, pn)
+            self._intro_auto_paths = None
 
         if not self.windowed:
             wx = int(self.character.x - self.sprite_w // 2)
@@ -327,7 +437,7 @@ class RockyApp:
     def run(self):
         log.info("Rocky starting! Screen: %dx%d, Windowed: %s",
                  self.screen_w, self.screen_h, self.windowed)
-        log.info("Controls: S=screenshot, Space=pause, Esc/Q=quit")
+        log.info("Controls: S=screenshot, R=record square, Space=pause, Esc/Q=quit")
         self.root.after(UPDATE_MS, self._update)
         try:
             self.root.mainloop()

@@ -3,3 +3,7 @@ pystray>=0.19
 pywin32>=305; sys_platform == 'win32'
 google-genai>=1.0.0
 python-dotenv>=1.0.0
+mss>=9.0
+imageio>=2.34
+imageio-ffmpeg>=0.4
+numpy>=1.24
